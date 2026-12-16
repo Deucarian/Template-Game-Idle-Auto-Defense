@@ -67,6 +67,8 @@ namespace Deucarian.TemplateGameIdleAutoDefense
         public const string DocumentName = "idle-auto-defense-player-profile";
         public const string DefaultProfileScopeId = "contentpack.idle-auto-defense.playable";
         private readonly PersistenceService _service;
+        private readonly FileTextStorage _storage;
+        private readonly string _primaryPath;
         private readonly DocumentDefinition<IdleAutoDefensePlayerProfile> _definition;
         private readonly DocumentId _profileDocumentId;
 
@@ -78,7 +80,9 @@ namespace Deucarian.TemplateGameIdleAutoDefense
             ProfileScopeId = string.IsNullOrWhiteSpace(profileScopeId) ? DefaultProfileScopeId : profileScopeId.Trim();
             ProfileDocumentName = BuildDocumentName(ProfileScopeId);
             _profileDocumentId = new DocumentId(ProfileDocumentName);
-            _service = new PersistenceService(new FileTextStorage(new FixedPathProvider(resolvedRoot)));
+            _storage = new FileTextStorage(new FixedPathProvider(resolvedRoot));
+            _service = new PersistenceService(_storage);
+            _primaryPath = Path.Combine(Path.GetFullPath(resolvedRoot), Location.FileStem + ".json");
             _definition = new DocumentDefinition<IdleAutoDefensePlayerProfile>(
                 _profileDocumentId,
                 new SchemaVersion(1),
@@ -92,27 +96,39 @@ namespace Deucarian.TemplateGameIdleAutoDefense
         public string ProfileScopeId { get; }
         public string ProfileDocumentName { get; }
 
-        public IdleAutoDefensePlayerProfile Load()
+        private DocumentLocation Location => new DocumentLocation(_profileDocumentId, SaveSlotId.Default);
+
+        // Compatibility for callers that only display a profile. Writers must inspect the outcome.
+        public IdleAutoDefensePlayerProfile Load() =>
+            LoadProfile().Document ?? IdleAutoDefensePlayerProfile.CreateDefault();
+
+        public LoadResult<IdleAutoDefensePlayerProfile> LoadProfile()
         {
+            RecoveredFromBackup = false;
             try
             {
-                LoadResult<IdleAutoDefensePlayerProfile> result = _service
-                    .LoadAsync(_definition, SaveSlotId.Default)
-                    .GetAwaiter()
-                    .GetResult();
+                var result = _service.LoadAsync(_definition, SaveSlotId.Default).GetAwaiter().GetResult();
+                // File.Exists can also return false for an inaccessible path.
+                if (result.Outcome == LoadOutcome.CreatedDefault)
+                {
+                    try
+                    {
+                        File.GetAttributes(_primaryPath);
+                        throw new IOException("An existing profile could not be read.");
+                    }
+                    catch (FileNotFoundException) { }
+                    catch (DirectoryNotFoundException) { }
+                }
                 RecoveredFromBackup = result.Outcome == LoadOutcome.RecoveredFromBackup;
                 LastStatus = result.Message;
-                if (result.Succeeded && result.Document != null)
-                    return result.Document;
-                LastStatus = string.IsNullOrWhiteSpace(result.Message)
-                    ? "Saved profile could not be loaded. Defaults are active."
-                    : result.Message;
+                return result;
             }
             catch (Exception exception)
             {
                 LastStatus = exception.Message;
+                return LoadResult<IdleAutoDefensePlayerProfile>.Failure(LoadOutcome.StorageFailure,
+                    PersistenceFailureReason.StorageFailure, RecoverySource.None, LastStatus);
             }
-            return IdleAutoDefensePlayerProfile.CreateDefault();
         }
 
         public bool Save(IdleAutoDefensePlayerProfile profile)
@@ -137,21 +153,14 @@ namespace Deucarian.TemplateGameIdleAutoDefense
         {
             try
             {
-                WriteResult result = _service
-                    .DeleteAsync(new DocumentLocation(_profileDocumentId, SaveSlotId.Default))
-                    .GetAwaiter()
-                    .GetResult();
-                if (!result.Succeeded)
-                {
-                    LastStatus = result.Message;
-                    return false;
-                }
-                WriteResult saveDefault = _service
-                    .SaveAsync(_definition, IdleAutoDefensePlayerProfile.CreateDefault(), SaveSlotId.Default)
-                    .GetAwaiter()
-                    .GetResult();
-                LastStatus = saveDefault.Message;
-                return saveDefault.Succeeded;
+                // Commit the replacement before retiring recovery copies. A failed
+                // write must not start by deleting the only readable primary.
+                if (!Save(IdleAutoDefensePlayerProfile.CreateDefault())) return false;
+                var backups = _storage.ListAsync(Location.FileStem + ".json.bak.", default).GetAwaiter().GetResult();
+                foreach (string backup in backups)
+                    _storage.DeleteAsync(backup, default).GetAwaiter().GetResult();
+                RecoveredFromBackup = false;
+                return true;
             }
             catch (Exception exception)
             {
