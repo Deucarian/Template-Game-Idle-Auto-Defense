@@ -25,6 +25,7 @@
     "Deucarian.RunUpgrades.Editor",
     "Deucarian.IdleProgression",
     "Deucarian.Progression",
+    "Deucarian.Persistence",
     "Deucarian.Monetization"
   ],
   "includePlatforms": [

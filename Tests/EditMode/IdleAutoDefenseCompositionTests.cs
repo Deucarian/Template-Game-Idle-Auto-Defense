@@ -1,3 +1,5 @@
+using Deucarian.Persistence;
+using System.IO;
 using System;
 using Deucarian.IdleProgression;
 using NUnit.Framework;
@@ -93,7 +95,7 @@ namespace Deucarian.TemplateGameIdleAutoDefense.Tests
         }
 
         [Test]
-        public void FailedRestoreAndSaveRemainVisibleWithoutReplacingTheProfile()
+        public void FailedRestoreBlocksSavingWithoutReplacingTheProfile()
         {
             var storage = new FakeStorage { SaveResult = false };
             storage.Value.Progression.UnlockIds.Add("test.unlock");
@@ -103,7 +105,8 @@ namespace Deucarian.TemplateGameIdleAutoDefense.Tests
                 Assert.That(profiles.Error, Does.Contain("could not be restored"));
                 Assert.That(profiles.Profile, Is.SameAs(storage.Value));
                 profiles.Persist(DateTimeOffset.UtcNow);
-                Assert.That(profiles.Error, Does.Contain("could not be saved"));
+                Assert.That(storage.SaveCount, Is.Zero);
+                Assert.That(profiles.CanPersist, Is.False);
             }
         }
 
@@ -163,6 +166,99 @@ namespace Deucarian.TemplateGameIdleAutoDefense.Tests
             Assert.That(typeof(IdleAutoDefensePlayerExperience).BaseType, Is.EqualTo(typeof(object)));
         }
 
+        [TestCase("future", LoadOutcome.UnsupportedNewerSchema)]
+        [TestCase("migration", LoadOutcome.MissingMigration)]
+        [TestCase("invalid", LoadOutcome.DeserializationFailure)]
+        [TestCase("read", LoadOutcome.StorageFailure)]
+        [TestCase("backup", LoadOutcome.RecoveredFromBackup)]
+        public void UnsafeLoadNeverReplacesOriginalBytes(string fault, LoadOutcome expected)
+        {
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(root, IdleAutoDefensePlayerProfileStore.DocumentName + "__default.json");
+            try
+            {
+                var store = new IdleAutoDefensePlayerProfileStore(root);
+                var saved = IdleAutoDefensePlayerProfile.CreateDefault();
+                saved.LifetimeCredits = 456;
+                Assert.That(store.Save(saved), Is.True);
+                if (fault == "backup") Assert.That(store.Save(saved), Is.True);
+                if (fault == "invalid") File.WriteAllText(path, "{");
+                if (fault == "future" || fault == "migration" || fault == "backup")
+                    File.WriteAllText(path, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(path),
+                        "(\"schemaVersion\"\\s*:\\s*)1", m => m.Groups[1].Value + (fault == "migration" ? "0" : "2")));
+                byte[] original = File.ReadAllBytes(path);
+                using (var session = new IdleAutoDefenseProfileSession(store, new FakeRun()))
+                {
+                    using (fault == "read" ? File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                        session.Initialize();
+                    Assert.That(session.InitialOutcome, Is.EqualTo(expected), store.LastStatus);
+                    Assert.That(session.CanPersist, Is.False);
+                    session.Profile.MasterVolume = 0.1f;
+                    session.Persist(DateTimeOffset.UtcNow);
+                    session.Persist(DateTimeOffset.UtcNow.AddSeconds(1));
+                    CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+                }
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+                Assert.That(Directory.GetFiles(root).Length, Is.EqualTo(fault == "backup" ? 2 : 1));
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        [Test]
+        public void MissingThenValidProfileCanPersistAndReset()
+        {
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (var session = new IdleAutoDefenseProfileSession(new IdleAutoDefensePlayerProfileStore(root), new FakeRun()))
+                {
+                    session.Initialize();
+                    Assert.That(session.InitialOutcome, Is.EqualTo(LoadOutcome.CreatedDefault));
+                    session.Profile.LifetimeCredits = 81;
+                    session.Persist(DateTimeOffset.UtcNow);
+                }
+                using (var session = new IdleAutoDefenseProfileSession(new IdleAutoDefensePlayerProfileStore(root), new FakeRun()))
+                {
+                    session.Initialize();
+                    Assert.That(session.InitialOutcome, Is.EqualTo(LoadOutcome.LoadedPrimary));
+                    Assert.That(session.Profile.LifetimeCredits, Is.EqualTo(81));
+                    session.Profile.LifetimeCredits++;
+                    session.Persist(DateTimeOffset.UtcNow);
+                    Assert.That(session.CanPersist, Is.True);
+                }
+                using (var store = new IdleAutoDefensePlayerProfileStore(root))
+                {
+                    Assert.That(store.Load().LifetimeCredits, Is.EqualTo(82));
+                    Assert.That(store.Reset(), Is.True);
+                    Assert.That(store.Load().LifetimeCredits, Is.Zero);
+                    Assert.That(Directory.GetFiles(root).Length, Is.EqualTo(1));
+                }
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        [Test]
+        public void FailedSaveAndResetKeepWritesBlockedUntilConfirmedReset()
+        {
+            var storage = new FakeStorage { SaveResult = false };
+            using (var session = new IdleAutoDefenseProfileSession(storage, new FakeRun()))
+            {
+                session.Initialize();
+                session.Persist(DateTimeOffset.UtcNow);
+                Assert.That(session.Error, Does.Contain("could not be saved"));
+                Assert.That(session.Reset(), Is.False);
+                Assert.That(session.Profile, Is.SameAs(storage.Value));
+                session.Persist(DateTimeOffset.UtcNow);
+                Assert.That(storage.SaveCount, Is.EqualTo(1));
+                storage.SaveResult = true;
+                Assert.That(session.Reset(), Is.True);
+                session.Persist(DateTimeOffset.UtcNow);
+                Assert.That(session.Error, Is.Empty);
+                Assert.That(storage.SaveCount, Is.EqualTo(2));
+            }
+        }
+
+
         private sealed class FakeAudioOutput : IIdleAutoDefenseAudioOutput
         {
             internal int PlayCount, DisposeCount;
@@ -179,14 +275,15 @@ namespace Deucarian.TemplateGameIdleAutoDefense.Tests
             internal bool ThrowOnLoad;
             public string ProfileScopeId => "test.scope";
             public string ProfileDocumentName => "test.document";
-            public IdleAutoDefensePlayerProfile Load()
+            public LoadResult<IdleAutoDefensePlayerProfile> LoadProfile()
             {
                 LoadCount++;
                 if (ThrowOnLoad) throw new InvalidOperationException("Expected test storage failure.");
-                return Value;
+                return LoadResult<IdleAutoDefensePlayerProfile>.Success(LoadOutcome.LoadedPrimary,
+                    RecoverySource.Primary, Value, new SchemaVersion(1));
             }
             public bool Save(IdleAutoDefensePlayerProfile value) { SaveCount++; Value = value; return SaveResult; }
-            public bool Reset() => true;
+            public bool Reset() => SaveResult;
             public void Dispose() => DisposeCount++;
         }
 

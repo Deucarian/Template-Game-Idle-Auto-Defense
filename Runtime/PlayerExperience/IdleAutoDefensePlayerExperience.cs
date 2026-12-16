@@ -298,15 +298,23 @@ namespace Deucarian.TemplateGameIdleAutoDefense
 
         public void ConfirmResetProgress()
         {
-            bool reset = _profiles.Reset();
+            string previousProfileError = _profiles.Error;
+            if (!_profiles.Reset())
+            {
+                _playerFacingError = _profiles.Error;
+                ShowToast(_profiles.Error, true);
+                _audio.Play("ui.error");
+                return;
+            }
+            if (_playerFacingError == previousProfileError) _playerFacingError = string.Empty;
             _run.ResetPersistentProgression();
             RestartRun();
             ResolveActiveTheme(_effectiveExperience.DefaultThemeId);
             IdleAutoDefensePlayerView.SetVisible(_view._resetConfirmationOverlay, false);
             PersistProfile(DateTimeOffset.UtcNow);
             _view.Menu.RefreshSettingsControls();
-            ShowToast(reset ? "Progress reset." : "Progress reset locally; persistent storage reported an error.", !reset);
-            _audio.Play(reset ? "ui.select" : "ui.error");
+            ShowToast(_profiles.CanPersist ? "Progress reset." : _profiles.Error, !_profiles.CanPersist);
+            _audio.Play(_profiles.CanPersist ? "ui.select" : "ui.error");
         }
 
         public void SelectTheme(string themeId)

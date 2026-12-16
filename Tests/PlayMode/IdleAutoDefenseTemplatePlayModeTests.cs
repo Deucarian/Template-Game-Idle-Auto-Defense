@@ -777,6 +777,45 @@ namespace Deucarian.TemplateGameIdleAutoDefense.PlayModeTests
             }
         }
 
+        [UnityTest]
+        public IEnumerator InvalidProfileSurvivesSettingsPauseQuitAndDestroy()
+        {
+            var content = CreatePlayerFlowContentSet(2000);
+            var experience = IdleAutoDefensePlayerExperienceAsset.CreateTransient();
+            string root = Path.Combine(Application.temporaryCachePath, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string file = Path.Combine(root, IdleAutoDefensePlayerProfileStore.DocumentName + "__default.json");
+            byte[] original = { 123, 34, 65 };
+            File.WriteAllBytes(file, original);
+            var host = new GameObject("profile-protection");
+            try
+            {
+                host.SetActive(false);
+                var controller = host.AddComponent<PlayerExperienceProbeController>();
+                controller.ContentSet = content;
+                controller.Experience = experience;
+                controller.ConfigurePersistenceRoot(root);
+                host.SetActive(true);
+                yield return null;
+                Assert.That(controller.PersistenceDocumentName, Is.EqualTo(IdleAutoDefensePlayerProfileStore.DocumentName));
+                controller.SetMasterVolume(0.35f);
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(file));
+                host.SendMessage("OnApplicationPause", true);
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(file));
+                host.SendMessage("OnApplicationQuit");
+                UnityEngine.Object.DestroyImmediate(host);
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(file));
+                Assert.That(Directory.GetFiles(root).Length, Is.EqualTo(1));
+            }
+            finally
+            {
+                if (host != null) UnityEngine.Object.DestroyImmediate(host);
+                DestroyPlayerFlowContent(content, experience);
+                Directory.Delete(root, true);
+            }
+        }
+
+
         private sealed class PlayerExperienceProbeController : IdleAutoDefensePlayerExperienceController
         {
             public GameContentSetAsset ContentSet { get; set; }
