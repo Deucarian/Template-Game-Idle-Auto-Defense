@@ -1,8 +1,8 @@
 {
   "name": "com.deucarian.template.game.idle-auto-defense",
   "version": "0.1.5",
-  "displayName": "Deucarian Template Game - Idle Auto Defense",
-  "description": "Starter Unity game template for an idle auto-defense loop built on the Deucarian Auto Defense Suite.",
+  "displayName": "KernKit Idle Auto Defense",
+  "description": "Starter Unity game template for an idle auto-defense loop built on the KernKit Auto Defense Suite.",
   "unity": "6000.3",
   "author": {
     "name": "Deucarian"
@@ -13,7 +13,7 @@
   },
   "license": "MIT",
   "keywords": [
-    "deucarian",
+    "kernkit", "kernkits",
     "template",
     "game",
     "idle",

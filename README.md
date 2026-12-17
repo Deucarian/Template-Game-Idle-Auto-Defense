@@ -1,17 +1,17 @@
-# Deucarian Template Game - Idle Auto Defense
+# KernKit Idle Auto Defense
 
 Package ID: `com.deucarian.template.game.idle-auto-defense`
 
 Version: `0.1.5`
 
-This package creates a product-owned idle auto-defense game folder. It owns template glue, setup helpers, starter authored content, and smoke coverage. Reusable gameplay systems stay in lower Deucarian packages.
+This package creates a product-owned idle auto-defense game folder. It owns template glue, setup helpers, starter authored content, and smoke coverage. Reusable gameplay systems stay in lower KernKits.
 
 No Unity Package Manager sample import is required. The private template sources live under `TemplateSource~/BasicIdleAutoDefenseGame` and `TemplateSource~/ScrapFrontierGame` so the setup wizard can create product-owned files. Scrap Frontier is a complete asset-flip proof, not runtime infrastructure.
 
 ## Quick Start
 
 1. Install the template package.
-2. Open Deucarian Control Center > Authoring and run `Create Playable Game`.
+2. Open KernKits Control Center > Authoring and run `Create Playable Game`.
 3. Choose Basic only, Scrap Frontier only, or Both, plus a target folder under `Assets`, a content folder under `Assets/GameContent`, a namespace, and a game prefix.
 4. Open `Assets/OPEN_THIS_TO_TEST_IdleAutoDefense_PlayableGame/OPEN_THIS_TO_TEST_IdleAutoDefense_PlayableGame.unity`.
 5. Press Play.
